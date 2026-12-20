@@ -2,7 +2,7 @@
 
 import unittest
 from metrics import answer_scores, parse_action
-from reward import coverage, proposed, advantages, well_formed
+from reward import coverage, gated, advantages
 
 
 class CoreTests(unittest.TestCase):
@@ -10,16 +10,18 @@ class CoreTests(unittest.TestCase):
         slots = [("E0", "E1"), ("E1", "E2"), ("E2", "E3")]
         graph = [dict(id=i, entity_slots=s) for i, s in enumerate(slots)]
         names = {"E" + str(i): str(i) for i in range(4)}
-        self.assertEqual(coverage(graph, names, {0: 1, 2: 1}), (1 / 3, 1 / 3))
-        self.assertEqual(coverage(graph, names, {0: 1, 1: 1, 2: 1}), (1, 0))
+        self.assertEqual(coverage(graph, names, {0: 1, 2: 1}), 1 / 3)
+        self.assertEqual(coverage(graph, names, {0: 1, 1: 1, 2: 1}), 1)
         del names["E1"]
-        self.assertEqual(coverage(graph, names, {0: 1, 1: 1, 2: 1}), (0, 1 / 3))
+        self.assertEqual(coverage(graph, names, {0: 1, 1: 1, 2: 1}), 0)
 
     def test_bounds(self):
-        self.assertAlmostEqual(proposed(1, 1, 0, 1), 0.9)
-        self.assertLess(proposed(0, 1, 0, 1), proposed(1, 0, 0, 0))
+        self.assertEqual(gated(0, 1, 1), 0)
+        self.assertEqual(gated(1, 0, 0), 0.7)
+        self.assertEqual(gated(1, 0.5, 0.5), 1)
+        self.assertAlmostEqual(gated(1, 0.5, 1), 0.85)
         with self.assertRaises(ValueError):
-            proposed(1, 0.8, 0.8, 1)
+            gated(1, 0.8, 0.4)
 
     def test_advantages(self):
         self.assertEqual(advantages([0.2] * 8), [0.0] * 8)
@@ -28,8 +30,6 @@ class CoreTests(unittest.TestCase):
             self.assertAlmostEqual(x, y)
 
     def test_protocol(self):
-        self.assertEqual(well_formed("Answer: X\nEvidence: Y [3]"), 1)
-        self.assertEqual(well_formed("Answer:\nEvidence: Y"), 0)
         self.assertEqual(
             answer_scores("The Aegean Sea.", "aegean sea")["exact_match"], 1
         )

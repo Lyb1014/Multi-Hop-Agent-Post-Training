@@ -1,6 +1,6 @@
 """Build question-relative GRPO advantages before distributed sharding."""
 from collections import defaultdict
-from reward import advantages, coverage, proposed, well_formed
+from reward import advantages, coverage, gated
 
 STOPS = {"context_budget", "turn_token_budget", "generation_budget",
          "format_error", "search_budget"}
@@ -11,9 +11,13 @@ def components(item):
     if t["id"] != s["rollout_id"] or t["status"] != s["status"]:
         raise ValueError("Verdict does not match trajectory")
     if t["status"] in STOPS:
-        return 0, 0., 0., 0
+        return 0, 0.0
     if t["status"] != "answered":
         raise ValueError("Retry failed judgments or environment errors upstream")
+    if s.get("process_evaluated") is False:
+        if s["outcome"] != 0 or s.get("process", 0) != 0:
+            raise ValueError("Skipped process evaluation requires zero outcome and placeholder")
+        return 0, 0.0
     details = s["rubric_details"]
     if not details or any(type(v["supported"]) is not bool for v in details.values()):
         raise ValueError("Need a Boolean support verdict for every criterion")
@@ -21,7 +25,7 @@ def components(item):
         rubrics = item["rubrics"]
         if {r["id"] for r in rubrics} != set(details):
             raise ValueError("Incomplete rubric set")
-        c, d = coverage(rubrics, s["entities"],
+        c = coverage(rubrics, s["entities"],
                         {k: v["supported"] for k,v in details.items()})
     else:
         # The legacy judge exports one row per criterion including unsupported ones.
@@ -29,16 +33,15 @@ def components(item):
             if type(v["connected"]) is not bool or (v["connected"] and not v["supported"]):
                 raise ValueError("Invalid reachability flag")
         c = sum(v["connected"] for v in details.values()) / len(details)
-        d = sum(v["supported"] and not v["connected"] for v in details.values()) / len(details)
     o = s["outcome"]
     if o not in (0,1):
         raise ValueError("Outcome must be binary")
-    return o, c, d, well_formed(t["answer"].rsplit("## References",1)[0].strip())
+    return o, c
 
 
-def score_batch(batch, rule="four_term", expected_groups=8):
-    if rule not in {"four_term", "gated"}:
-        raise ValueError("Unknown reward rule")
+def score_batch(batch, rule="gated", expected_groups=8):
+    if rule != "gated":
+        raise ValueError("Only the outcome-gated reward is supported")
     groups = defaultdict(list)
     seen = set()
     parts = []
@@ -54,27 +57,26 @@ def score_batch(batch, rule="four_term", expected_groups=8):
         raise ValueError("Expected complete groups of eight")
     out = [None] * len(batch)
     for group in groups.values():
-        sets = [set(batch[i]["score"]["rubric_details"]) for i in group
-                if batch[i]["trajectory"]["status"]=="answered"]
+        answered = [batch[i]["score"] for i in group
+                    if batch[i]["trajectory"]["status"] == "answered"]
+        skipped = [s.get("process_evaluated") is False for s in answered]
+        if any(skipped) and (not all(skipped) or any(parts[i][0] for i in group)):
+            raise ValueError("Process evaluation may be skipped only for a whole all-wrong group")
+        sets = [set(s["rubric_details"]) for s in answered
+                if s.get("process_evaluated") is not False]
         if sets and any(keys!=sets[0] for keys in sets):
             raise ValueError("Criterion IDs must be fixed within a question")
         top = max(parts[i][1] for i in group)
-        values = []
-        for i in group:
-            o,c,d,f = parts[i]
-            if rule == "four_term":
-                values.append(proposed(o,c,d,f))
-            else:
-                values.append(o * (.7 + .3*(c/top if top else 0)))
+        values = [gated(*parts[i], top) for i in group]
         for i,r,a in zip(group,values,advantages(values)):
             score = {**batch[i]["score"], "reward_rule":rule,
-                     "components":dict(zip("OCDF",parts[i])),
+                     "components":dict(zip("OC",parts[i])),
                      "reward":r, "grpo_advantage":a}
             out[i] = {**batch[i], "score":score}
     return out
 
 
-def prepare_update(batch, rule):
+def prepare_update(batch, rule="gated"):
     selected = score_batch(batch, rule)
     if not any(abs(x["score"]["grpo_advantage"])>1e-8 for x in selected):
         raise ValueError("No signal in this batch. Supply a new batch without advancing the optimizer.")

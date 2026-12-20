@@ -23,11 +23,10 @@ def batch():
 class RewardTests(unittest.TestCase):
     def test_interleaved_before_sharding(self):
         rows = batch()
-        old = prepare_update(rows,"gated")
-        new = prepare_update(rows,"four_term")
-        self.assertEqual(old[0]["score"]["reward"],old[8]["score"]["reward"])
-        self.assertAlmostEqual(new[8]["score"]["reward"],.2)
-        self.assertAlmostEqual(new[16]["score"]["reward"],.15)
+        new = prepare_update(rows)
+        self.assertEqual(new[8]["score"]["reward"], 0)
+        self.assertEqual(new[32]["score"]["reward"], 0.7)
+        self.assertEqual(new[40]["score"]["reward"], 1.0)
         self.assertEqual(rows[8]["score"]["grpo_advantage"],999.)
         for i in range(8):
             self.assertAlmostEqual(sum(x["score"]["grpo_advantage"] for x in new[i::8]),0.)
@@ -35,16 +34,14 @@ class RewardTests(unittest.TestCase):
             turns = actor_turns(new,rank,4)
             self.assertEqual(len(turns),32)
             self.assertEqual(turns[0]["total"],3)
-            self.assertEqual(turns[4]["adv"],turns[5]["adv"])
-            self.assertGreater(turns[4]["adv"],turns[0]["adv"])
-            self.assertNotEqual(turns[4]["adv"],actor_turns(old,rank,4)[4]["adv"])
+            self.assertEqual(turns[20]["adv"],turns[21]["adv"])
+            self.assertGreater(turns[20]["adv"],turns[16]["adv"])
 
-    def test_graph_and_format(self):
+    def test_graph(self):
         row = batch()[8]
         row["rubrics"] = [dict(id="a",entity_slots=["E1"]),dict(id="b",entity_slots=["E0"])]
         row["score"]["entities"] = {"E0":"X","E1":"Z"}
-        row["trajectory"]["answer"] = "Answer: X"
-        self.assertEqual(components(row),(0,0,.5,0))
+        self.assertEqual(components(row),(0,0.))
 
     def test_all_wrong(self):
         rows = batch()
@@ -52,21 +49,44 @@ class RewardTests(unittest.TestCase):
             row["score"]["outcome"]=0
         with self.assertRaises(ValueError):
             prepare_update(rows,"gated")
-        self.assertGreater(prepare_update(rows,"four_term")[8]["score"]["grpo_advantage"],0)
+
+    def test_skipped_judge_in_all_wrong_group(self):
+        rows = batch()
+        for item in rows[::8]:
+            score = item["score"]
+            score.update(outcome=0, process_evaluated=False, process=0)
+            del score["rubric_details"]
+        result = prepare_update(rows)
+        for item in result[::8]:
+            self.assertEqual(item["score"]["reward"], 0)
+            self.assertEqual(item["score"]["grpo_advantage"], 0)
+        self.assertGreater(result[41]["score"]["grpo_advantage"], 0)
+        rows[40] = batch()[40]
+        with self.assertRaises(ValueError):
+            prepare_update(rows)
+
+    def test_incorrect_peer_sets_max(self):
+        rows = batch()
+        # One incorrect peer covers both criteria. Other peers cover at most one.
+        rows[8]["score"]["rubric_details"]["b"] = dict(supported=True, connected=True)
+        result = prepare_update(rows)
+        self.assertEqual(result[8]["score"]["reward"], 0)
+        self.assertAlmostEqual(result[40]["score"]["reward"], 0.85)
+        self.assertEqual(result[41]["score"]["reward"], 1.0)
 
     def test_invalid(self):
         rows = batch()
         with self.assertRaises(ValueError):
-            prepare_update(rows[:-1],"four_term")
+            prepare_update(rows[:-1])
         rows[1]=rows[2]
         with self.assertRaises(ValueError):
-            prepare_update(rows,"four_term")
+            prepare_update(rows)
         row = batch()[0]
         row["score"]["status"]=row["trajectory"]["status"]="environment_error"
         with self.assertRaises(ValueError):
             components(row)
         row["score"]["status"]=row["trajectory"]["status"]="context_budget"
-        self.assertEqual(components(row),(0,0.,0.,0))
+        self.assertEqual(components(row),(0,0.))
 
 
 if __name__ == "__main__":

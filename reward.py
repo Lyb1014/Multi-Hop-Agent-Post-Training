@@ -1,14 +1,13 @@
-"""Two scoring rules for pre-judged rollouts. No model or network calls."""
+"""Outcome-gated scoring for pre-judged rollouts. No model or network calls."""
 
 from collections import defaultdict, deque
 from statistics import mean, stdev
 import json
-import re
 import sys
 
 
 def coverage(rubrics, entities, support):
-    """Partition supported criteria by reachability from predicted E0."""
+    """Count supported criteria by reachability from predicted E0."""
     ids = {r["id"] for r in rubrics}
     if not ids or len(ids) != len(rubrics):
         raise ValueError("Expected distinct, nonempty rubric IDs")
@@ -31,31 +30,15 @@ def coverage(rubrics, entities, support):
         for key in by_slot[queue.popleft()] - reached:
             reached.add(key)
             queue.extend(slots[key])
-    return len(reached) / len(ids), (len(slots) - len(reached)) / len(ids)
+    return len(reached) / len(ids)
 
 
-def well_formed(text):
-    """Check the two nonempty sections, independent of factual correctness."""
-    m = re.fullmatch(
-        r"\s*Answer:[ \t]*(.*?)\n\s*Evidence:[ \t]*(.*)", text, re.I | re.S
-    )
-    return int(
-        bool(
-            m
-            and all(v.strip() for v in m.groups())
-            and len(re.findall(r"(?im)^\s*(?:Answer|Evidence):", text)) == 2
-        )
-    )
-
-
-def proposed(o, c, d, f):
-    if (
-        o not in (0, 1)
-        or f not in (0, 1)
-        or not (0 <= c <= 1 and 0 <= d <= 1 and c + d <= 1)
-    ):
-        raise ValueError("Invalid component")
-    return 0.6 * o + 0.2 * c + 0.1 * d + 0.1 * f
+def gated(outcome, connected, group_max):
+    """Scale connected coverage within a question before outcome gating."""
+    if outcome not in (0, 1) or not 0 <= connected <= group_max <= 1:
+        raise ValueError("Invalid outcome or group coverage")
+    relative = connected / group_max if group_max else 0.0
+    return outcome * (0.7 + 0.3 * relative)
 
 
 def advantages(values):
@@ -75,18 +58,14 @@ def replay(group):
     for r in rows:
         if r["status"] != "answered":
             raise ValueError("Diagnostic restricted to completed groups")
-        t = tr[r["rollout_id"]]
         support = {k: v["supported"] for k, v in r["rubric_details"].items()}
-        c, d = coverage(rubrics, r["entities"], support)
-        f = well_formed(t["answer"])
-        o = r["outcome"]
-        old = o * (0.7 + 0.3 * (c / top if top else 0))
-        if abs(c - r["process"]) > 1e-7 or abs(old - r["reward"]) > 1e-7:
+        c = coverage(rubrics, r["entities"], support)
+        value = gated(r["outcome"], c, top)
+        if abs(c - r["process"]) > 1e-7 or abs(value - r["reward"]) > 1e-7:
             raise ValueError("Historical score mismatch")
-        out.append(dict(O=o, C=c, D=d, F=f, trained=old, proposal=proposed(o, c, d, f)))
-    for key in ["trained", "proposal"]:
-        for x, a in zip(out, advantages([x[key] for x in out])):
-            x[key + "_advantage"] = a
+        out.append(dict(outcome=r["outcome"], coverage=c, reward=value))
+    for x, a in zip(out, advantages([x["reward"] for x in out])):
+        x["grpo_advantage"] = a
     return out
 
 

@@ -3,7 +3,6 @@
 import json
 import argparse
 from collections import Counter
-from statistics import mean
 from metrics import answer_scores
 
 
@@ -49,6 +48,8 @@ def report(data):
 def diagnostics(rows):
     found = set()
     counts = Counter()
+    by_repeat = Counter()
+    by_length = Counter()
     for row in rows:
         m, t = row["metric"], row["trajectory"]
         if m["task_id"] in found:
@@ -62,7 +63,22 @@ def diagnostics(rows):
             if turn.get("function")
             for q in turn["function"]["arguments"]["queries"]
         ]
-        counts[(len(qs) != len(set(qs)), m["status"], m["em"])] += 1
+        n = m["search_calls"]
+        if n != len(qs):
+            raise ValueError("Expected one query per call")
+        duplicates = n - len(set(qs))
+        repeat = bool(duplicates)
+        counts[(repeat, m["status"], m["em"])] += 1
+        by_repeat[repeat] += n
+        band = (n - 2) // 3
+        if not 2 <= n <= 10:
+            raise ValueError("Call count outside the validation panel range")
+        for key, value in dict(questions=1, calls=n, duplicates=duplicates,
+                               correct=m["em"], context=m["status"] == "context_budget").items():
+            by_length[band, key] += value
+    print("Calls grouped by repeated query", dict(by_repeat))
+    for i, label in enumerate(("2-4", "5-7", "8-10")):
+        print(label, {key: value for (band, key), value in by_length.items() if i == band})
     return counts
 
 

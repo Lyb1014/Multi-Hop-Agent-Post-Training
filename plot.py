@@ -2,7 +2,7 @@
 from reportlab.pdfgen.canvas import Canvas
 from reportlab.lib.colors import HexColor as H
 import json, sys
-from reward import replay
+from collections import Counter
 
 navy,teal,rust,grey='#193552','#007466','#b94b24','#566679'
 def label(x,y,t,size=9,c=navy,b=True):
@@ -35,17 +35,35 @@ if __name__=='__main__':
         line(x+5,22,x+113,22)
         if j:line(x,6,x,140)
     pdf.save()
-    pdf=Canvas('replay.pdf',pagesize=(240,142))
-    group=replay(read(sys.argv[2]))
-    label(118,130,'Group B   /   Standardized advantage',9.8)
-    for x in (-1,-.5,0,.5,1):
-        u=125+x*79
-        line(u,20,u,110,grey if x==0 else '#d6dfe6')
-        label(u,9,str(x),8,grey,False)
-    for i,row in enumerate(group):
-        y=104-i*11
-        label(16,y-2.6,str(i+1),7.5,grey)
-        a=125+79*row['trained_advantage'];b=125+79*row['proposal_advantage']
-        line(a,y,b,y,grey,1.5);dot(a,y,navy);dot(b,y,rust)
-    label(69,116,'Training rule',8.5,navy);label(168,116,'Four-term replay',8.5,rust)
+    with open(sys.argv[2]) as f:
+        rows = [json.loads(row) for row in f]
+    outcomes = Counter()
+    for row in rows:
+        m = row["metric"]
+        n = m["search_calls"]
+        key = "Correct" if m["em"] else "Wrong" if m["status"] == "answered" else "Stopped"
+        outcomes[n, key] += 1
+    pdf = Canvas("calls.pdf", pagesize=(240, 144))
+    colors = [("Correct",teal), ("Wrong",navy), ("Stopped",rust)]
+    for i,(key,color) in enumerate(colors):
+        label(53+i*66,132,key,8.5,color)
+    peak = max(Counter(r["metric"]["search_calls"] for r in rows).values())
+    step = 85 / peak
+    for tick in range(0,peak+1,3):
+        y = 30 + step*tick
+        line(20,y,237,y)
+        label(10,y-2.5,str(tick),7.5,grey,False)
+    low, high = min(outcomes)[0], max(outcomes)[0]
+    width = 216 / (high-low+1)
+    for n in range(low,high+1):
+        x = 20 + (n-low+.5)*width
+        y = 30
+        for key,color in colors:
+            count = outcomes[n,key]
+            if count:
+                pdf.setFillColor(H(color))
+                pdf.rect(x-width*.34,y,width*.68,step*count,fill=1,stroke=0)
+                y += step*count
+        label(x,18,str(n),8,navy)
+    label(129,4,"Search calls per question",8.2)
     pdf.save()

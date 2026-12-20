@@ -1,4 +1,4 @@
-"""True on-policy updates using verl's FSDP PPO actor; exact per-turn observations.
+"""Staged GRPO updates using verl's FSDP PPO actor; exact per-turn observations.
 Each trajectory has unit weight regardless of number/length of assistant turns.
 No gradient is applied to prompt/tool tokens. This is a staged adapter, not Ray trainer.
 """
@@ -93,7 +93,7 @@ def main():
     a = ap.parse_args()
     root = Path(a.run).resolve()
     cfg = json.load(open(root / "config.json"))
-    rule = "synthetic" if a.toy else cfg.get("reward_rule","four_term")
+    rule = "synthetic" if a.toy else cfg.get("reward_rule", "gated")
     if not a.toy:
         with (root / f"step_{a.step}/training_batch.json").open() as f:
             selected = prepare_update(json.load(f), rule)
