@@ -5,6 +5,7 @@ No gradient is applied to prompt/tool tokens. This is a staged adapter, not Ray 
 
 import os, json, argparse, functools, hashlib, shutil, time, math, random
 import numpy as np
+from grpo_reward import actor_turns, prepare_update
 from durable import atomic_json, publish_checkpoint
 from pathlib import Path
 from datetime import timedelta
@@ -92,6 +93,10 @@ def main():
     a = ap.parse_args()
     root = Path(a.run).resolve()
     cfg = json.load(open(root / "config.json"))
+    rule = "synthetic" if a.toy else cfg.get("reward_rule","four_term")
+    if not a.toy:
+        with (root / f"step_{a.step}/training_batch.json").open() as f:
+            selected = prepare_update(json.load(f), rule)
     rank = int(os.environ["RANK"])
     local = int(os.environ["LOCAL_RANK"])
     world = int(os.environ["WORLD_SIZE"])
@@ -142,10 +147,6 @@ def main():
         ]
         modelpath = None
     else:
-        selected = json.load(open(root / f"step_{a.step}/training_batch.json"))
-        assert (
-            len(selected) == 64 and len({x["trajectory"]["id"] for x in selected}) == 64
-        )
         modelpath = (
             cfg["policy"]
             if a.step == 1
@@ -260,23 +261,7 @@ def main():
         random.setstate(rng["python"])
         np.random.set_state(rng["numpy"])
         print("RESTORED_EXACT_MASTER_AND_OPTIMIZER", rank, flush=True)
-    turns = []
-    for item in selected[rank::world]:
-        tr = item["trajectory"]
-        adv = item["score"]["grpo_advantage"]
-        total = sum(len(t["response_ids"]) for t in tr["turns"])
-        assert total > 0
-        for t in tr["turns"]:
-            assert t["prompt_ids"] and t["response_ids"]
-            turns.append(
-                {
-                    "prompt": t["prompt_ids"],
-                    "response": t["response_ids"],
-                    "adv": adv,
-                    "total": total,
-                    "real": True,
-                }
-            )
+    turns = actor_turns(selected, rank, world)
     counts = [None] * world
     dist.all_gather_object(counts, len(turns))
     N = max(counts)
@@ -458,6 +443,7 @@ def main():
                 json.load(open(outdir / f"rank{i}_audit.json")) for i in range(world)
             ],
         }
+        result["reward_rule"] = rule
         result["world_size"] = world
         result["config_sha256"] = hashlib.sha256(
             (root / "config.json").read_bytes()
